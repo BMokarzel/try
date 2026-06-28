@@ -1,0 +1,288 @@
+openapi: 3.1.0
+
+info:
+  title: Digital Advisor — Enrollment API
+  version: 0.1.0
+  description: |
+    Surface contract for the **Digital Advisor** enrollment library, modeled as
+    an HTTP API. The library itself is consumed in-process (Go), but this spec
+    documents:
+
+      - Which **flows** exist (`pi`, `vws`)
+      - Which **steps** each flow accepts
+      - The **payload shape** for each step (heterogeneous — resolved here via
+        `oneOf` + `discriminator` on `stepKey`)
+      - The possible **responses** of each operation
+
+    The intent is to give consumers (front-end, other services, QA) a single,
+    machine-readable reference for "what can I send and what do I get back".
+
+servers:
+  - url: https://example.invalid/digital-advisor
+    description: Replace with the BFF base URL that mounts the library
+
+tags:
+  - name: enrollment
+    description: Lifecycle of a single enrollment (init / submit / finish)
+  - name: steps
+    description: Per-step submit and preview
+
+paths:
+  /enrollment/init:
+    post:
+      tags: [enrollment]
+      summary: Start a new enrollment
+      operationId: initEnrollment
+      responses:
+        '204':
+          description: Enrollment initialized
+        '409':
+          $ref: '#/components/responses/InvalidStatus'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /enrollment/finish:
+    post:
+      tags: [enrollment]
+      summary: Finish an enrollment
+      operationId: finishEnrollment
+      responses:
+        '204':
+          description: Enrollment finalized
+        '409':
+          $ref: '#/components/responses/InvalidStatus'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /enrollment/status:
+    get:
+      tags: [enrollment]
+      summary: Get the current enrollment status
+      operationId: getEnrollmentStatus
+      responses:
+        '200':
+          description: Current status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnrollmentStatus'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /enrollment/steps/{stepKey}/submit:
+    post:
+      tags: [steps]
+      summary: Submit a step payload
+      description: |
+        Submits a payload for a specific step. The payload **shape depends on
+        `stepKey`** — see `StepSubmitPayload` (a `oneOf` discriminated by
+        `stepKey`).
+      operationId: submitStep
+      parameters:
+        - $ref: '#/components/parameters/StepKeyPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StepSubmitPayload'
+            examples:
+              financialProfile:
+                summary: financial_profile payload
+                value:
+                  stepKey: financial_profile
+                  data:
+                    name: Alice
+                    lastName: Doe
+                    birthday: '1990-04-12'
+                    retirementAge: '65'
+                    taxRegion: BR-SP
+                    partnerOption: false
+      responses:
+        '204':
+          description: Step submitted
+        '400':
+          $ref: '#/components/responses/InvalidPayload'
+        '404':
+          $ref: '#/components/responses/StepNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /enrollment/steps/{stepKey}/preview:
+    get:
+      tags: [steps]
+      summary: Preview the saved state of a step
+      description: |
+        Returns whatever the step currently has persisted. The response shape
+        depends on `stepKey` — see `StepPreviewResponse`.
+      operationId: previewStep
+      parameters:
+        - $ref: '#/components/parameters/StepKeyPath'
+      responses:
+        '200':
+          description: Saved step state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StepPreviewResponse'
+        '404':
+          $ref: '#/components/responses/StepNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+
+  parameters:
+    StepKeyPath:
+      name: stepKey
+      in: path
+      required: true
+      description: Identifier of the step within the active flow.
+      schema:
+        $ref: '#/components/schemas/StepKey'
+
+  responses:
+    InvalidPayload:
+      description: Payload does not match the step's expected shape.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            invalidPayload:
+              value: { code: invalid_payload, message: 'invalid step payload' }
+    InvalidStatus:
+      description: Enrollment is not in a state that allows this transition.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            invalidStatus:
+              value: { code: invalid_status, message: 'invalid enrollment status transition' }
+    StepNotFound:
+      description: The provided `stepKey` does not exist in the resolved flow.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          examples:
+            stepNotFound:
+              value: { code: step_not_found, message: 'step not found' }
+    InternalError:
+      description: Unexpected error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+
+    # ----- Identity / enums -------------------------------------------------
+
+    FlowType:
+      type: string
+      description: |
+        Concrete enrollment flow. Each domain pack declares its own constant;
+        the kernel itself does not enumerate them. Listed values reflect the
+        flows registered today.
+      enum: [pi, vws]
+
+    StepKey:
+      type: string
+      description: |
+        Identifier of a step within a flow. Whether the key exists is decided
+        by the flow it is looked up in.
+      enum:
+        - financial_profile
+      example: financial_profile
+
+    # ----- Status -----------------------------------------------------------
+
+    EnrollmentStatus:
+      type: object
+      description: |
+        Snapshot of an enrollment's progress. Currently an empty object on the
+        Go side; extend as the domain grows.
+      additionalProperties: false
+      properties: {}
+
+    # ----- Step inputs (one per known step) ---------------------------------
+
+    FinancialProfileDetail:
+      type: object
+      description: Payload for the `financial_profile` step.
+      required: [name, birthday]
+      properties:
+        name:            { type: string }
+        lastName:        { type: string }
+        birthday:        { type: string, format: date }
+        retirementAge:   { type: string }
+        taxRegion:       { type: string }
+        partnerOption:   { type: boolean, default: false }
+        partnerName:     { type: string }
+        partnerLastName: { type: string }
+        partnerBirthday: { type: string, format: date }
+        partnerRetirementAge: { type: string }
+
+    # ----- Heterogeneous submit payload -------------------------------------
+
+    StepSubmitPayload:
+      description: |
+        Envelope for `POST /enrollment/steps/{stepKey}/submit`. The `data`
+        field's shape is determined by `stepKey` — see `oneOf`. New steps add
+        a new variant here.
+      oneOf:
+        - $ref: '#/components/schemas/SubmitFinancialProfile'
+      discriminator:
+        propertyName: stepKey
+        mapping:
+          financial_profile: '#/components/schemas/SubmitFinancialProfile'
+
+    SubmitFinancialProfile:
+      type: object
+      required: [stepKey, data]
+      properties:
+        stepKey:
+          type: string
+          enum: [financial_profile]
+        data:
+          $ref: '#/components/schemas/FinancialProfileDetail'
+
+    # ----- Heterogeneous preview response -----------------------------------
+
+    StepPreviewResponse:
+      description: |
+        Response for `GET /enrollment/steps/{stepKey}/preview`. Shape varies
+        per step.
+      oneOf:
+        - $ref: '#/components/schemas/PreviewFinancialProfile'
+      discriminator:
+        propertyName: stepKey
+        mapping:
+          financial_profile: '#/components/schemas/PreviewFinancialProfile'
+
+    PreviewFinancialProfile:
+      type: object
+      required: [stepKey, data]
+      properties:
+        stepKey:
+          type: string
+          enum: [financial_profile]
+        data:
+          $ref: '#/components/schemas/FinancialProfileDetail'
+
+    # ----- Error envelope ---------------------------------------------------
+
+    Error:
+      type: object
+      description: Standard error envelope. `code` maps 1:1 to the sentinel errors in `contract/error.go`.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - invalid_status
+            - invalid_step_key
+            - invalid_payload
+            - step_not_found
+            - unknown_flow_type
+            - internal_error
+        message:
+          type: string

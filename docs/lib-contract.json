@@ -1,0 +1,217 @@
+{
+  "generator": "cmd/lib-doc",
+  "service": {
+    "name": "DigitalAdvisor",
+    "package": "github.com/BMokarzel/try/advice-services/enrollment/digital-advisor",
+    "description": "Enrollment facade for the Digital Advisor product. Owns the registry of enrollment flows (PI today; VWS/PersonalAdvisor to follow as independent product packages), routes use-case calls to the correct flow via the orchestrator's FlowType lookup, and exposes the contract.Service surface (Init / SubmitStep / GetStatus / Finish / GetPreview). All infrastructure lives behind the ports listed below — instantiating the service means wiring concrete implementations of those ports.",
+    "constructor": {
+      "name": "New",
+      "returns": "*Service",
+      "parameters": [
+        {
+          "name": "logger",
+          "type": "contract.Logger",
+          "description": "Structured logger. No-op accepted."
+        },
+        {
+          "name": "tracer",
+          "type": "contract.Tracer",
+          "description": "Span emitter for tracing. No-op accepted."
+        },
+        {
+          "name": "ave",
+          "type": "contract.StepStateRepository",
+          "description": "Persists step state to the AVE backend."
+        },
+        {
+          "name": "pm5",
+          "type": "contract.StepStateRepository",
+          "description": "Persists step state to the PM5 backend (partner data)."
+        },
+        {
+          "name": "es2",
+          "type": "contract.EligibilityProvider",
+          "description": "Resolves eligibility for the current enrollment."
+        },
+        {
+          "name": "vrz",
+          "type": "contract.OrchestratorRepository",
+          "description": "Drives the enrollment lifecycle (Init / Finish / GetStatus / GetFlow)."
+        }
+      ]
+    },
+    "methods": [
+      {
+        "name": "Init",
+        "description": "Starts a new enrollment under the requested FlowType.",
+        "signature": "Init(ctx context.Context, in contract.InitInput) error"
+      },
+      {
+        "name": "SubmitStep",
+        "description": "Submits a payload for a step in the current enrollment's flow.",
+        "signature": "SubmitStep(ctx context.Context, in contract.SubmitStepInput) error"
+      },
+      {
+        "name": "GetStatus",
+        "description": "Returns the current enrollment status.",
+        "signature": "GetStatus(ctx context.Context) (contract.EnrollmentStatus, error)"
+      },
+      {
+        "name": "Finish",
+        "description": "Closes the current enrollment via its flow.",
+        "signature": "Finish(ctx context.Context) error"
+      },
+      {
+        "name": "GetPreview",
+        "description": "Renders the step's currently saved state for a resume/review screen.",
+        "signature": "GetPreview(ctx context.Context, in contract.GetPreviewInput) (contract.StepPreview, error)"
+      }
+    ],
+    "ports": [
+      {
+        "name": "Logger",
+        "type": "contract.Logger",
+        "description": "Structured logger. Wire zap/zerolog/etc. in production; tests can pass a no-op.",
+        "methods": [
+          {
+            "name": "Error",
+            "signature": "Error(context.Context, string, error, ...interface {})"
+          },
+          {
+            "name": "Info",
+            "signature": "Info(context.Context, string, ...interface {})"
+          }
+        ]
+      },
+      {
+        "name": "Tracer",
+        "type": "contract.Tracer",
+        "description": "Emits spans for cross-cutting tracing. OTel adapter expected in production.",
+        "methods": [
+          {
+            "name": "Start",
+            "signature": "Start(context.Context, string) (context.Context, contract.Span)"
+          }
+        ]
+      },
+      {
+        "name": "StepStateRepository",
+        "type": "contract.StepStateRepository",
+        "description": "Persists per-step payload. Two distinct instances are needed at construction time (AVE and PM5).",
+        "methods": [
+          {
+            "name": "Get",
+            "signature": "Get(context.Context, contract.StepKey) (interface {}, error)"
+          },
+          {
+            "name": "Save",
+            "signature": "Save(context.Context, contract.StepKey, interface {}) error"
+          }
+        ]
+      },
+      {
+        "name": "EligibilityProvider",
+        "type": "contract.EligibilityProvider",
+        "description": "Read-only check of whether the current enrollment may proceed.",
+        "methods": [
+          {
+            "name": "Check",
+            "signature": "Check(context.Context) (contract.EligibilityEvaluation, error)"
+          }
+        ]
+      },
+      {
+        "name": "OrchestratorRepository",
+        "type": "contract.OrchestratorRepository",
+        "description": "Drives the enrollment lifecycle calls (Init, Finish, GetStatus, GetFlow) on the upstream orchestrator.",
+        "methods": [
+          {
+            "name": "Finish",
+            "signature": "Finish(context.Context) error"
+          },
+          {
+            "name": "GetFlow",
+            "signature": "GetFlow(context.Context) (contract.FlowType, error)"
+          },
+          {
+            "name": "GetStatus",
+            "signature": "GetStatus(context.Context) (*contract.EnrollmentStatus, error)"
+          },
+          {
+            "name": "Init",
+            "signature": "Init(context.Context, contract.FlowType) error"
+          }
+        ]
+      }
+    ],
+    "usageExample": "import (\n    \"context\"\n\n    da \"github.com/BMokarzel/try/advice-services/enrollment/digital-advisor\"\n    \"github.com/BMokarzel/try/advice-services/enrollment/digital-advisor/pi\"\n    \"github.com/BMokarzel/try/advice-services/enrollment/digital-advisor/pi/steps\"\n    \"github.com/BMokarzel/try/advice-services/enrollment/contract\"\n)\n\nfunc bootstrap(ctx context.Context) error {\n    service := da.New(\n        myLogger,           // contract.Logger\n        myTracer,           // contract.Tracer\n        aveRepo, pm5Repo,   // contract.StepStateRepository (×2)\n        eligibility,        // contract.EligibilityProvider\n        orchestrator,       // contract.OrchestratorRepository\n    )\n\n    if err := service.Init(ctx, contract.InitInput{FlowType: pi.FlowType}); err != nil {\n        return err\n    }\n\n    return service.SubmitStep(ctx, contract.SubmitStepInput{\n        StepKey: steps.KeyFinancialProfile,\n        Payload: steps.FinancialProfileDetail{\n            Name:     \"Alice\",\n            LastName: \"Doe\",\n            Birthday: \"1990-04-12\",\n        },\n    })\n}"
+  },
+  "flows": [
+    {
+      "type": "pi",
+      "title": "Personal Investor",
+      "description": "Enrollment flow for retail (PI) accounts.",
+      "steps": [
+        {
+          "key": "financial_profile",
+          "title": "Financial Profile",
+          "description": "Collects the investor's profile data (and optionally a partner's) used downstream by the advice engine.",
+          "input": "FinancialProfileDetail",
+          "output": "FinancialProfileDetail"
+        }
+      ]
+    }
+  ],
+  "schemas": {
+    "FinancialProfileDetail": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://github.com/BMokarzel/try/advice-services/enrollment/digital-advisor/pi/steps/financial-profile-detail",
+      "properties": {
+        "Name": {
+          "type": "string"
+        },
+        "LastName": {
+          "type": "string"
+        },
+        "Birthday": {
+          "type": "string"
+        },
+        "RetirementAge": {
+          "type": "string"
+        },
+        "TaxRegion": {
+          "type": "string"
+        },
+        "PartnerOption": {
+          "type": "boolean"
+        },
+        "PartnerName": {
+          "type": "string"
+        },
+        "PartnerLastName": {
+          "type": "string"
+        },
+        "PartnerBirthday": {
+          "type": "string"
+        },
+        "PartnerRetirementAge": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "Name",
+        "LastName",
+        "Birthday",
+        "RetirementAge",
+        "TaxRegion",
+        "PartnerOption",
+        "PartnerName",
+        "PartnerLastName",
+        "PartnerBirthday",
+        "PartnerRetirementAge"
+      ]
+    }
+  }
+}
